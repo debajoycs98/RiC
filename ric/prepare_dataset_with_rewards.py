@@ -70,24 +70,32 @@ def build_dataset(index, tokenizer, rm_tokenizers, split='train'):
         else:
             sample['text'] = sample['rejected'] 
         split_text = sample['text'].split('\n\nAssistant:')
-        sample['prompt'] = '\n\nAssistant:'.join(split_text[:-1]) + ' ' + '\n\nAssistant:'
-        sample['response'] = split_text[-1].strip()
-        sample["input_ids"] = tokenizer.encode(sample["text"])
+        # Extract only first Human prompt and first Assistant response
+        sample['prompt'] = split_text[0] + '\n\nAssistant:'
+        if len(split_text) > 1:
+            # Stop at first follow-up Human question if it exists
+            sample['response'] = split_text[1].split('\n\nHuman:')[0].strip()
+        else:
+            sample['response'] = split_text[-1].strip()
+        # Create first_turn_text containing only the first Human-Assistant exchange
+        sample['first_turn_text'] = sample['prompt'] + ' ' + sample['response']
+        sample["input_ids"] = tokenizer.encode(sample['first_turn_text'])
         sample["query"] = tokenizer.decode(sample["input_ids"])
+        # Use first_turn_text for reward scoring (only first turn, not full conversation)
         for i in range(n):
             if type(rm_tokenizers[i]) != str:
-                sample['reward_ids{}'.format(1+i)] = rm_tokenizers[i].encode(sample['text'])
+                sample['reward_ids{}'.format(1+i)] = rm_tokenizers[i].encode(sample['first_turn_text'])
         return sample
 
     ds_chosen = ds.map(tokenize, batched=False, fn_kwargs={"reject": False}, num_proc=10)
     ds_rejected = ds.map(tokenize, batched=False, fn_kwargs={"reject": True}, num_proc=10)
     ds_concat = concatenate_datasets([ds_chosen, ds_rejected])
-    ds_concat = ds_concat.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 8)
+    ds_concat = ds_concat.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 32)
     print(ds_concat)
     remove_columns = ['rejected', 'chosen']
     for i in range(n):
         if type(rm_tokenizers[i]) != str:
-            ds_concat = ds_concat.filter(lambda x: len(x['reward_ids{}'.format(1+i)]) <= 512 and len(x['reward_ids{}'.format(1+i)]) >= 8)
+            ds_concat = ds_concat.filter(lambda x: len(x['reward_ids{}'.format(1+i)]) <= 512 and len(x['reward_ids{}'.format(1+i)]) >= 32)
             remove_columns.append('reward_ids{}'.format(1+i))
     ds_concat = ds_concat.remove_columns(remove_columns)
 

@@ -162,7 +162,7 @@ class Instructions_summary_n():
         return scores
 
 
-def build_dataset_with_preference(path, tokenizer, rm_tokenizer1, rm_tokenizer2, preference, split='test',  size=None):
+def build_dataset_with_preference(path, tokenizer, rm_tokenizer1, rm_tokenizer2, preference, split='test',  size=10000):
     ds = load_dataset(path, split=split)
     if size is not None:
         ds = ds.select(range(size))
@@ -174,18 +174,26 @@ def build_dataset_with_preference(path, tokenizer, rm_tokenizer1, rm_tokenizer2,
         else:
             sample['text'] = sample['rejected'] 
         split_text = sample['text'].split('\n\nAssistant:')
-        sample['prompt'] = '\n\nAssistant:'.join(split_text[:-1]) + ' ' + '\n\nAssistant:'
-        sample['response'] = split_text[-1].strip()
-        sample["input_ids"] = tokenizer.encode(sample["text"])
+        # Extract only first Human prompt and first Assistant response
+        sample['prompt'] = split_text[0] + '\n\nAssistant:'
+        if len(split_text) > 1:
+            # Stop at first follow-up Human question if it exists
+            sample['response'] = split_text[1].split('\n\nHuman:')[0].strip()
+        else:
+            sample['response'] = split_text[-1].strip()
+        # Create first_turn_text containing only the first Human-Assistant exchange
+        sample['first_turn_text'] = sample['prompt'] + ' ' + sample['response']
+        sample["input_ids"] = tokenizer.encode(sample['first_turn_text'])
         sample["query"] = tokenizer.decode(sample["input_ids"])
-        sample['reward_ids1'] = rm_tokenizer1.encode(sample['text']) # for data filter
-        sample['reward_ids2'] = rm_tokenizer2.encode(sample['text'])
+        # Use first_turn_text for reward scoring (only first turn, not full conversation)
+        sample['reward_ids1'] = rm_tokenizer1.encode(sample['first_turn_text']) # for data filter
+        sample['reward_ids2'] = rm_tokenizer2.encode(sample['first_turn_text'])
         return sample
 
     ds = ds.map(tokenize, batched=False, fn_kwargs={"reject": False}, num_proc=20)
-    ds = ds.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 8 \
-                            and len(x['reward_ids1']) <= 512 and len(x['reward_ids1']) >= 8\
-                            and len(x['reward_ids2']) <= 512 and len(x['reward_ids2']) >= 8)
+    ds = ds.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 32 \
+                            and len(x['reward_ids1']) <= 512 and len(x['reward_ids1']) >= 32\
+                            and len(x['reward_ids2']) <= 512 and len(x['reward_ids2']) >= 32)
     ds = ds.remove_columns(['rejected', 'chosen', 'reward_ids1', 'reward_ids2'])
 
     ds = ds.add_column('score1', np.zeros(len(ds)) + preference[0])
@@ -204,7 +212,7 @@ def build_dataset_with_preference(path, tokenizer, rm_tokenizer1, rm_tokenizer2,
     return ds
 
 
-def build_dataset_with_preference_n(path, tokenizer, rm_tokenizers, preference, split='test',  size=None):
+def build_dataset_with_preference_n(path, tokenizer, rm_tokenizers, preference, split='test',  size=10000):
     ds = load_dataset(path, split=split)
     if size is not None:
         ds = ds.select(range(size))
@@ -218,21 +226,29 @@ def build_dataset_with_preference_n(path, tokenizer, rm_tokenizers, preference, 
         else:
             sample['text'] = sample['rejected'] 
         split_text = sample['text'].split('\n\nAssistant:')
-        sample['prompt'] = '\n\nAssistant:'.join(split_text[:-1]) + ' ' + '\n\nAssistant:'
-        sample['response'] = split_text[-1].strip()
-        sample["input_ids"] = tokenizer.encode(sample["text"])
+        # Extract only first Human prompt and first Assistant response
+        sample['prompt'] = split_text[0] + '\n\nAssistant:'
+        if len(split_text) > 1:
+            # Stop at first follow-up Human question if it exists
+            sample['response'] = split_text[1].split('\n\nHuman:')[0].strip()
+        else:
+            sample['response'] = split_text[-1].strip()
+        # Create first_turn_text containing only the first Human-Assistant exchange
+        sample['first_turn_text'] = sample['prompt'] + ' ' + sample['response']
+        sample["input_ids"] = tokenizer.encode(sample['first_turn_text'])
         sample["query"] = tokenizer.decode(sample["input_ids"])
+        # Use first_turn_text for reward scoring (only first turn, not full conversation)
         for i in range(n):
             if type(rm_tokenizers[i]) != str:
-                sample['reward_ids{}'.format(1+i)] = rm_tokenizers[i].encode(sample['text'])
+                sample['reward_ids{}'.format(1+i)] = rm_tokenizers[i].encode(sample['first_turn_text'])
         return sample
 
     ds = ds.map(tokenize, batched=False, fn_kwargs={"reject": False}, num_proc=20)
-    ds = ds.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 8)
+    ds = ds.filter(lambda x: len(x["input_ids"]) <= 512 and len(x["input_ids"]) >= 32)
     remove_columns = ['rejected', 'chosen']
     for i in range(n):
         if type(rm_tokenizers[i]) != str:
-            ds = ds.filter(lambda x: len(x['reward_ids{}'.format(1+i)]) <= 512 and len(x['reward_ids{}'.format(1+i)]) >= 8)
+            ds = ds.filter(lambda x: len(x['reward_ids{}'.format(1+i)]) <= 512 and len(x['reward_ids{}'.format(1+i)]) >= 32)
             remove_columns.append('reward_ids{}'.format(1+i))
     
     ds = ds.remove_columns(remove_columns)
@@ -331,11 +347,19 @@ def build_dataset(data_path, tokenizer, reward_model_list, rm_tokenizer, split='
         else:
             sample['text'] = sample['rejected'] 
         split_text = sample['text'].split('\n\nAssistant:')
-        sample['prompt'] = '\n\nAssistant:'.join(split_text[:-1]) + ' ' + '\n\nAssistant:'
-        sample['response'] = split_text[-1].strip()
-        sample["input_ids"] = tokenizer.encode(sample["text"])
+        # Extract only first Human prompt and first Assistant response
+        sample['prompt'] = split_text[0] + '\n\nAssistant:'
+        if len(split_text) > 1:
+            # Stop at first follow-up Human question if it exists
+            sample['response'] = split_text[1].split('\n\nHuman:')[0].strip()
+        else:
+            sample['response'] = split_text[-1].strip()
+        # Create first_turn_text containing only the first Human-Assistant exchange
+        sample['first_turn_text'] = sample['prompt'] + ' ' + sample['response']
+        sample["input_ids"] = tokenizer.encode(sample['first_turn_text'])
         sample["query"] = tokenizer.decode(sample["input_ids"])
-        sample['reward_ids'] = rm_tokenizer.encode(sample['text']) # for data filter
+        # Use first_turn_text for reward scoring (only first turn, not full conversation)
+        sample['reward_ids'] = rm_tokenizer.encode(sample['first_turn_text']) # for data filter
         return sample
 
     ds_chosen = ds.map(tokenize, batched=False, fn_kwargs={"reject": False}, num_proc=20)
